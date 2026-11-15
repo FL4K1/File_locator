@@ -1,36 +1,45 @@
-# Invoice Locator: Known Issues & Architectural Boundaries
+# Invoice Locator: Known Issues, Filesystem Boundaries & Operating Notes
 
-## 1. Filesystem Boundaries & Platform Specifics
+## 1. Network Share & SMB Protocol Boundaries
 
-### 1.1 Network Shares & Non-NTFS Volumes (SMB / FAT32)
-* **Observed Behavior:** Watchdog events on network shares (e.g. `\\server\invoices`) rely on the remote SMB server's change notification implementation. If network latency spikes or the server limits notification handles, change events may be delayed or dropped.
-* **Mitigation / Fallback:** Invoice Locator includes a Watchdog health monitor with automatic fallback. If a watch fails or disconnects, the root directory transitions to `SyncStatus.NEEDS_RECONCILIATION`. Users can also trigger a manual re-scan at any time via the Root Management UI.
-
-### 1.2 Windows Long Path Limitations in External Applications
-* **Observed Behavior:** Invoice Locator transparently handles Windows paths exceeding 260 characters by applying canonical `\\?\` extended-length prefixes.
-* **Limitation:** When clicking "Open File in Associated Application", the external third-party software (such as older PDF viewers or legacy versions of Microsoft Excel) may fail to open files if the third-party software lacks Windows long-path manifest support.
-* **Mitigation:** The complete absolute path can always be copied to the clipboard via the "Copy Path" button or revealed in Windows Explorer.
-
-### 1.3 NTFS Reparse Points and Directory Loops
-* **Observed Behavior:** Symlinks and junction points linking back to ancestor directories can cause infinite recursion loops in naïve directory traversals.
-* **Mitigation:** The recursive scanner in `app/infrastructure/filesystem/scanner.py` tracks canonical directory device and inode/identifier tuples to detect and skip cyclic reparse points.
+### 1.1 Remote SMB Change Notification Latency
+* **Observed Boundary:** When monitoring invoices hosted on remote network shares (`\\server\share\invoices` or mapped drive letters `Z:\...`), live change events depend strictly on the remote SMB server's change notification support.
+* **Limitations:**
+  - Older NAS firmware (e.g., Samba 3.x / legacy SMBv1) does not reliably dispatch recursive `ReadDirectoryChangesW` packets to Windows clients.
+  - High network latency or temporary VPN disconnections can cause notification packet drops.
+* **Mitigation:**
+  - Invoice Locator includes automated Watchdog health checking (`check_watches_health`). If a watch fails or disconnects, the root transitions to `SyncStatus.NEEDS_RECONCILIATION`.
+  - On application startup or network reconnection, background startup reconciliation synchronizes all offline changes without requiring user intervention.
+  - Users can manually trigger a full re-scan at any time via the Root Management UI.
 
 ---
 
-## 2. User Interface & Display Boundaries
+## 2. Windows Notification Buffer Overflow (WinError 1022)
 
-### 2.1 PySide6 Table Result Pagination & Rendering Limits
-* **Observed Behavior:** Querying single-letter terms (e.g., "A" or "I") across a 250,000-file database returns tens of thousands of records. Rendering 50,000 table rows simultaneously in a standard QTableWidget can consume significant UI memory and introduce frame drops.
-* **Mitigation:** The search service applies a default safety limit of 500 records per search query. The UI informs the user when search results are truncated, encouraging more specific queries.
-
-### 2.2 Case Sensitivity Across Non-Windows Volumes
-* **Observed Behavior:** Windows filesystems (NTFS, ReFS, FAT32) are case-insensitive by default. If invoice directories are hosted on a Linux NFS mount with case-sensitive filenames (e.g., `inv-001.pdf` and `INV-001.PDF` in the same directory), Invoice Locator normalizes both using case-insensitive stem matching.
-* **Mitigation:** Unique composite keys in SQLite (`root_id`, `relative_path`) preserve distinct paths while search ranking indexes match both records.
+* **Observed Boundary:** When massive filesystem event bursts occur (e.g. unzipping an archive with 10,000 invoices into a monitored directory), the Windows kernel notification buffer can fill up and drop events, returning `ERROR_NOTIFY_ENUM_DIR` (WinError 1022).
+* **Mitigation & Recovery:**
+  - The Watchdog WinAPI reader is hardened in `app/infrastructure/filesystem/watcher.py` to trap error 1022.
+  - The root is immediately transitioned to `SyncStatus.NEEDS_RECONCILIATION`, and `SynchronizationService` launches an automatic full reconciliation scan to recover all unrecorded additions, moves, or deletions.
+  - The reader thread does not crash, maintaining observation for subsequent changes.
 
 ---
 
-## 3. Development & Environment Notes
+## 3. Query Execution & Substring Fallback Profile
 
-### 3.1 Third-Party Library Warnings on Python 3.14
-* **Observed Warning:** Running pytest under Python 3.14 produces `DeprecationWarning: 'asyncio.iscoroutinefunction' is deprecated` originating from the third-party `langsmith` telemetry package.
-* **Status:** This warning is confined to external package imports in test environments and has zero impact on application runtime or compiled executable performance.
+* **Exact & Prefix Lookups:** Fully indexed with `O(log N)` complexity via SQLite `MULTI-INDEX OR` B-Tree lookups. Responds in 0.50 ms – 23 ms across 100,000 records.
+* **Substring Fallback:** Queries searching arbitrary mid-word patterns (e.g., `%88001%`) cannot utilize standard B-Tree range indexes and execute a filtered table scan.
+* **Mitigation:** The search service bounds substring queries with a 200ms input debounce and a default query limit of 500 records to prevent UI stalls.
+
+---
+
+## 4. Windows Single-Instance Mutex & Window Activation
+
+* **Behavior:** By default, Invoice Locator acquires a Windows named mutex (`Local\InvoiceLocator_SingleInstance_Mutex`).
+* **Operational Note:** Launching a second application shortcut while an instance is already running brings the existing window to the foreground via `ShowWindow(SW_RESTORE)` and `SetForegroundWindow()`, exiting the second process cleanly.
+* **Testing Override:** Multi-process test suites and headless automation use the `--allow-multiple-instances` CLI flag to bypass the single-instance gate.
+
+---
+
+## 5. Development & Test Environment Warnings
+
+* **Python 3.14 LangSmith Warning:** Running pytest on Python 3.14 emits `DeprecationWarning: 'asyncio.iscoroutinefunction' is deprecated` from the third-party `langsmith` test harness. This warning is confined to testing environments and has zero impact on compiled production executables.

@@ -310,13 +310,13 @@ class SqliteFileRepository(IFileRepository):
                 normalized_filename = excluded.normalized_filename,
                 normalized_stem = excluded.normalized_stem,
                 extension = excluded.extension,
-                file_size = excluded.file_size,
-                modified_at_ns = excluded.modified_at_ns,
-                volume_id = excluded.volume_id,
-                file_id = excluded.file_id,
-                last_seen_scan_id = excluded.last_seen_scan_id,
+                file_size = CASE WHEN excluded.modified_at_ns >= files.modified_at_ns THEN excluded.file_size ELSE files.file_size END,
+                modified_at_ns = CASE WHEN excluded.modified_at_ns >= files.modified_at_ns THEN excluded.modified_at_ns ELSE files.modified_at_ns END,
+                volume_id = COALESCE(excluded.volume_id, files.volume_id),
+                file_id = COALESCE(excluded.file_id, files.file_id),
+                last_seen_scan_id = COALESCE(excluded.last_seen_scan_id, files.last_seen_scan_id),
                 status = excluded.status,
-                updated_at = excluded.updated_at
+                updated_at = CASE WHEN excluded.modified_at_ns >= files.modified_at_ns THEN excluded.updated_at ELSE files.updated_at END
             """
             rows = [
                 (
@@ -396,6 +396,7 @@ class SqliteFileRepository(IFileRepository):
                 query_params.extend([query.limit, query.offset])
 
             elif query.mode == SearchMode.PREFIX:
+                prefix_param = f"{term}%"
                 sql = f"""
                 SELECT
                     f.id as file_id,
@@ -418,21 +419,23 @@ class SqliteFileRepository(IFileRepository):
                   AND (
                       f.normalized_filename = ? COLLATE NOCASE
                       OR f.normalized_stem = ? COLLATE NOCASE
-                      OR f.normalized_stem LIKE ? || '%'
-                      OR f.normalized_filename LIKE ? || '%'
+                      OR f.normalized_stem LIKE ?
+                      OR f.normalized_filename LIKE ?
                   )
                   {ext_filter_sql}
                 ORDER BY match_rank ASC, f.filename ASC
                 LIMIT ? OFFSET ?
                 """
                 query_params = [
-                    term, term,        # CASE
-                    term, term, term, term,  # WHERE
+                    term, term,                     # CASE
+                    term, term, prefix_param, prefix_param,  # WHERE (bound prefix parameters enable B-Tree MULTI-INDEX OR)
                 ]
                 query_params.extend(ext_params)
                 query_params.extend([query.limit, query.offset])
 
             else:
+                prefix_param = f"{term}%"
+                substr_param = f"%{term}%"
                 sql = f"""
                 SELECT
                     f.id as file_id,
@@ -447,7 +450,7 @@ class SqliteFileRepository(IFileRepository):
                     CASE
                         WHEN f.normalized_filename = ? COLLATE NOCASE THEN 1
                         WHEN f.normalized_stem = ? COLLATE NOCASE THEN 2
-                        WHEN f.normalized_stem LIKE ? || '%' OR f.normalized_filename LIKE ? || '%' THEN 3
+                        WHEN f.normalized_stem LIKE ? OR f.normalized_filename LIKE ? THEN 3
                         ELSE 4
                     END as match_rank
                 FROM files f
@@ -456,17 +459,17 @@ class SqliteFileRepository(IFileRepository):
                   AND (
                       f.normalized_filename = ? COLLATE NOCASE
                       OR f.normalized_stem = ? COLLATE NOCASE
-                      OR f.normalized_stem LIKE ? || '%'
-                      OR f.normalized_filename LIKE ? || '%'
-                      OR f.normalized_filename LIKE '%' || ? || '%'
+                      OR f.normalized_stem LIKE ?
+                      OR f.normalized_filename LIKE ?
+                      OR f.normalized_filename LIKE ?
                   )
                   {ext_filter_sql}
                 ORDER BY match_rank ASC, f.filename ASC
                 LIMIT ? OFFSET ?
                 """
                 query_params = [
-                    term, term, term, term,  # CASE
-                    term, term, term, term, term,  # WHERE
+                    term, term, prefix_param, prefix_param,  # CASE
+                    term, term, prefix_param, prefix_param, substr_param,  # WHERE
                 ]
                 query_params.extend(ext_params)
                 query_params.extend([query.limit, query.offset])
@@ -695,15 +698,60 @@ class SqliteFileRepository(IFileRepository):
     def delete_missing_files_for_scan(self, root_id: int, scan_id: int) -> int:
         def _write(conn: sqlite3.Connection) -> int:
             cursor = conn.cursor()
-            # Only remove or mark MISSING files for this root that were NOT seen in this successful scan run
+            # 1. Fetch root absolute path
+            cursor.execute("SELECT absolute_path FROM roots WHERE id = ?", (root_id,))
+            root_row = cursor.fetchone()
+            root_path = root_row["absolute_path"] if root_row else None
+
+            # 2. Find candidate missing files for this root that were not visited in this scan
             cursor.execute(
                 """
-                DELETE FROM files
+                SELECT id, relative_path
+                FROM files
                 WHERE root_id = ? AND (last_seen_scan_id IS NULL OR last_seen_scan_id != ?)
                 """,
                 (root_id, scan_id),
             )
-            return cursor.rowcount
+            candidates = cursor.fetchall()
+            if not candidates:
+                return 0
+
+            to_delete_ids = []
+            to_preserve_ids = []
+
+            for row in candidates:
+                f_id = row["id"]
+                rel_p = row["relative_path"]
+                if root_path:
+                    abs_p = os.path.join(root_path, rel_p)
+                    # Verify physical existence on disk
+                    if os.path.exists(abs_p):
+                        # File actually exists on disk (e.g. Added or modified concurrently during scan)
+                        to_preserve_ids.append(f_id)
+                        continue
+                # File does not exist on disk
+                to_delete_ids.append(f_id)
+
+            # Re-validate preserved files so they are confirmed for this scan
+            if to_preserve_ids:
+                now_iso = datetime.now().isoformat()
+                placeholders = ",".join("?" for _ in to_preserve_ids)
+                cursor.execute(
+                    f"UPDATE files SET last_seen_scan_id = ?, status = 'AVAILABLE', updated_at = ? WHERE id IN ({placeholders})",
+                    [scan_id, now_iso] + to_preserve_ids,
+                )
+
+            # Safely delete genuinely absent files
+            deleted_count = 0
+            if to_delete_ids:
+                placeholders = ",".join("?" for _ in to_delete_ids)
+                cursor.execute(
+                    f"DELETE FROM files WHERE id IN ({placeholders})",
+                    to_delete_ids,
+                )
+                deleted_count = cursor.rowcount
+
+            return deleted_count
 
         return self.writer.execute_write_sync(_write)
 

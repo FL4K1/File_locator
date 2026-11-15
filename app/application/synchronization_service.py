@@ -141,6 +141,31 @@ class SynchronizationService:
         if root:
             root.synchronization_status = SyncStatus.NEEDS_RECONCILIATION.value
             self.root_repo.update_root(root)
+            if self.indexing_service:
+                t = threading.Thread(
+                    target=self._reconcile_single_root,
+                    args=(root_id,),
+                    daemon=True,
+                    name=f"ReconcileRootThread-{root_id}",
+                )
+                t.start()
+
+    def _reconcile_single_root(self, root_id: int) -> None:
+        if not self.indexing_service:
+            return
+        root = self.root_repo.get_root(root_id)
+        if not root or not root.enabled or not os.path.isdir(root.absolute_path):
+            return
+        try:
+            logger.info(f"Executing automatic reconciliation scan for root #{root_id} due to watcher error/overflow...")
+            self.indexing_service.scan_root(root_id)
+            fresh_root = self.root_repo.get_root(root_id)
+            if fresh_root:
+                fresh_root.synchronization_status = SyncStatus.VERIFIED.value
+                self.root_repo.update_root(fresh_root)
+            logger.info(f"Reconciliation scan completed successfully for root #{root_id}.")
+        except Exception as e:
+            logger.error(f"Error during automatic reconciliation for root #{root_id}: {e}", exc_info=True)
 
     def sync_active_watches(self) -> None:
         roots = self.root_repo.get_all_roots()

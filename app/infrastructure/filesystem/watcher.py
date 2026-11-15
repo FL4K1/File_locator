@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 from typing import Callable, Dict, Optional, Set
 
@@ -10,6 +11,34 @@ from app.infrastructure.logging.logger import get_logger
 from app.infrastructure.synchronization.event_processor import EventDebouncer
 
 logger = get_logger("watcher")
+
+ERROR_NOTIFY_ENUM_DIR = 1022
+
+# Explicitly hook Windows WinAPI DirectoryChangeReader to handle ERROR_NOTIFY_ENUM_DIR buffer overflows
+try:
+    from watchdog.observers import winapi
+    _orig_winapi_run_inner = winapi.DirectoryChangeReader._run_inner
+
+    def _hardened_winapi_run_inner(self, handle, event_buffer, nbytes):
+        try:
+            _orig_winapi_run_inner(self, handle, event_buffer, nbytes)
+        except OSError as e:
+            if getattr(e, "winerror", None) == ERROR_NOTIFY_ENUM_DIR:
+                logger.error(
+                    f"Windows notification buffer overflow (ERROR_NOTIFY_ENUM_DIR=1022) on '{self._path}'. "
+                    f"Kernel notification buffer overflowed; triggering automatic root reconciliation."
+                )
+                if hasattr(self, "_overflow_callback") and self._overflow_callback:
+                    try:
+                        self._overflow_callback(self._path)
+                    except Exception as cb_err:
+                        logger.error(f"Error executing overflow callback: {cb_err}")
+                return
+            raise
+
+    winapi.DirectoryChangeReader._run_inner = _hardened_winapi_run_inner
+except (ImportError, AttributeError):
+    pass
 
 
 class InvoiceFileEventHandler(FileSystemEventHandler):
@@ -109,11 +138,56 @@ class FilesystemWatcherManager:
             )
             watch = self.observer.schedule(handler, path=root_path, recursive=True)
             self._watches[root_id] = watch
+
+            # Attach overflow callback to WinAPI reader if present
+            emitter = getattr(self.observer, "_emitter_for_watch", {}).get(watch)
+            if emitter:
+                reader = getattr(emitter, "_reader", None)
+                if reader:
+                    reader._overflow_callback = lambda p: self._handle_overflow(root_id, p)
+
             logger.info(f"Scheduled Watchdog monitor for root {root_id}: '{root_path}'")
             return True
         except Exception as e:
             logger.error(f"Failed to watch root {root_path}: {e}")
             return False
+
+    def _handle_overflow(self, root_id: int, path: str) -> None:
+        logger.warning(f"Buffer overflow callback received for root #{root_id} at '{path}'")
+        if self.error_callback:
+            try:
+                self.error_callback(root_id, f"ERROR_NOTIFY_ENUM_DIR buffer overflow on {path}")
+            except Exception as e:
+                logger.error(f"Error invoking watcher error callback: {e}")
+
+    def check_watches_health(self) -> Dict[int, bool]:
+        """
+        Verify that each root watch's emitter and reader threads are alive.
+        """
+        status: Dict[int, bool] = {}
+        if not self.observer or not self.observer.is_alive():
+            for rid in self._watches:
+                status[rid] = False
+                if self.error_callback:
+                    self.error_callback(rid, "Watchdog observer is not running or stopped")
+            return status
+
+        emitter_map = getattr(self.observer, "_emitter_for_watch", {})
+        for root_id, watch in list(self._watches.items()):
+            emitter = emitter_map.get(watch)
+            healthy = True
+            if not emitter or not emitter.is_alive():
+                healthy = False
+            else:
+                reader = getattr(emitter, "_reader", None)
+                if reader:
+                    r_thread = getattr(reader, "_reader_thread", None)
+                    if r_thread and not r_thread.is_alive():
+                        healthy = False
+            status[root_id] = healthy
+            if not healthy and self.error_callback:
+                self.error_callback(root_id, "Watchdog emitter/reader thread died")
+        return status
 
     def unwatch_root(self, root_id: int) -> None:
         if root_id in self._watches and self.observer:

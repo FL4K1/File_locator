@@ -1,14 +1,78 @@
+import ctypes
 import os
 import sys
 import unicodedata
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
+
+_GetLongPathNameW = None
+if sys.platform == "win32":
+    try:
+        from ctypes import wintypes
+        _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        _GetLongPathNameW = _kernel32.GetLongPathNameW
+        _GetLongPathNameW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+        _GetLongPathNameW.restype = wintypes.DWORD
+    except Exception:
+        _GetLongPathNameW = None
+
+
+def get_canonical_windows_path(path_str: str) -> str:
+    """
+    Convert 8.3 short paths to long canonical paths on Windows using GetLongPathNameW.
+    Walks up ancestor segments for non-existent, deleted, or newly staged paths.
+    """
+    if sys.platform != "win32" or not _GetLongPathNameW:
+        try:
+            return str(Path(path_str).resolve())
+        except Exception:
+            return os.path.abspath(path_str)
+
+    clean_path = os.path.abspath(path_str)
+    buf = ctypes.create_unicode_buffer(2048)
+    res = _GetLongPathNameW(clean_path, buf, 2048)
+    if res > 0 and res < 2048:
+        return buf.value
+
+    # If path does not exist on disk, resolve existing ancestor and append remaining tail
+    parts = []
+    curr = clean_path
+    while curr:
+        res = _GetLongPathNameW(curr, buf, 2048)
+        if res > 0 and res < 2048:
+            base = buf.value
+            return os.path.join(base, *reversed(parts)) if parts else base
+        parent, tail = os.path.split(curr)
+        if not tail or parent == curr:
+            break
+        parts.append(tail)
+        curr = parent
+
+    try:
+        return str(Path(path_str).resolve())
+    except Exception:
+        return os.path.abspath(path_str)
 
 
 def normalize_path(path_str: str) -> str:
     """Normalize a path to a consistent canonical representation."""
-    p = Path(path_str).resolve()
-    return str(p)
+    if sys.platform == "win32":
+        return get_canonical_windows_path(path_str)
+    return str(Path(path_str).resolve())
+
+
+def is_same_or_child_path(parent_path: str, candidate_path: str) -> bool:
+    """
+    Check if candidate_path is the parent_path or directly nested inside it.
+    Prevents sibling directory confusion (e.g. 'C:\\Invoices_Archive' must NOT
+    match parent 'C:\\Invoices').
+    """
+    p_norm = os.path.normcase(normalize_path(parent_path)).rstrip("\\/")
+    c_norm = os.path.normcase(normalize_path(candidate_path)).rstrip("\\/")
+
+    if p_norm == c_norm:
+        return True
+    return c_norm.startswith(p_norm + "\\") or c_norm.startswith(p_norm + "/")
 
 
 def to_windows_long_path(path_str: str) -> str:

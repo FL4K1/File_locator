@@ -9,6 +9,7 @@ from app.domain.models import IndexedFile, RootDirectory
 from app.infrastructure.filesystem.file_identity import get_file_identity
 from app.infrastructure.filesystem.path_utils import (
     get_relative_path,
+    is_same_or_child_path,
     normalize_filename_and_stem,
     normalize_path,
 )
@@ -129,10 +130,8 @@ class IncrementalReconciler:
             self._handle_create_or_modify(dest_path, roots)
 
     def _find_matching_root(self, file_path: str, roots: List[RootDirectory]) -> Optional[RootDirectory]:
-        norm_file = os.path.normcase(normalize_path(file_path))
         for r in roots:
-            norm_root = os.path.normcase(normalize_path(r.absolute_path))
-            if norm_file == norm_root or norm_file.startswith(norm_root + os.sep):
+            if is_same_or_child_path(r.absolute_path, file_path):
                 return r
         return None
 
