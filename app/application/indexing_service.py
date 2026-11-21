@@ -90,6 +90,11 @@ class IndexingService:
                 if self._cancel_event.is_set():
                     break
 
+                # Guard: ensure root was not deleted mid-scan by user
+                if not self.root_repo.get_root(root_id):
+                    logger.warning(f"Root #{root_id} was removed mid-scan. Aborting scan #{scan_id}.")
+                    raise ScanInterruptedError(f"Root #{root_id} was removed during scan.")
+
                 files_discovered += len(batch)
                 ins, ups = self.file_repo.batch_upsert(batch)
                 files_inserted += ins
@@ -140,8 +145,10 @@ class IndexingService:
                 scan_run.status = ScanStatus.FAILED.value
                 scan_run.completed_at = datetime.now().isoformat()
                 self.scan_repo.update_scan_run(scan_run)
-                root.synchronization_status = SyncStatus.ERROR.value
-                self.root_repo.update_root(root)
+                fresh_root = self.root_repo.get_root(root_id)
+                if fresh_root:
+                    fresh_root.synchronization_status = SyncStatus.ERROR.value
+                    self.root_repo.update_root(fresh_root)
             raise
         finally:
             self._is_scanning = False

@@ -298,6 +298,13 @@ class MainWindow(QMainWindow):
         self.status_label = QLabel()
         self.status_bar.addWidget(self.status_label, stretch=1)
 
+        # Periodic UI synchronization timer (every 2.5 seconds) to keep statuses synchronized
+        from PySide6.QtCore import QTimer
+        self._sync_timer = QTimer(self)
+        self._sync_timer.setInterval(2500)
+        self._sync_timer.timeout.connect(self._on_periodic_ui_refresh)
+        self._sync_timer.start()
+
     def _setup_shortcuts(self) -> None:
         # Ctrl+F to focus search
         focus_action = QAction(self)
@@ -330,6 +337,12 @@ class MainWindow(QMainWindow):
         self.dash_view.refresh_stats()
         self._update_status_bar()
 
+    def _on_periodic_ui_refresh(self) -> None:
+        """Periodic sync to update root statuses and statistics without blocking UI interaction."""
+        if not self.roots_view._active_workers:
+            self.roots_view.refresh_roots()
+        self._update_status_bar()
+
     def _update_status_bar(self) -> None:
         from app.domain.enums import SyncStatus
         total = self.search_service.get_total_indexed()
@@ -353,6 +366,9 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event) -> None:
-        logger.info("Application closing - stopping background sync...")
+        logger.info("Application closing - stopping background sync and workers...")
+        if hasattr(self, "_sync_timer") and self._sync_timer.isActive():
+            self._sync_timer.stop()
+        self.roots_view.stop_all_workers()
         self.sync_service.stop()
         super().closeEvent(event)

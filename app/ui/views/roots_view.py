@@ -1,6 +1,6 @@
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -20,7 +20,7 @@ from app.application.root_management_service import RootManagementService
 from app.application.synchronization_service import SynchronizationService
 from app.domain.models import RootDirectory, ScanProgress, ScanRun
 from app.infrastructure.logging.logger import get_logger
-from app.workers.indexing_worker import run_indexing_task
+from app.workers.indexing_worker import IndexingWorker
 
 logger = get_logger("roots_view")
 
@@ -41,6 +41,8 @@ class RootsView(QWidget):
         self.root_service = root_service
         self.indexing_service = indexing_service
         self.sync_service = sync_service
+        # Persistent storage for in-flight worker threads to prevent premature Python GC
+        self._active_workers: Dict[int, Tuple[QThread, IndexingWorker]] = {}
         self._setup_ui()
         self.refresh_roots()
 
@@ -95,6 +97,8 @@ class RootsView(QWidget):
         self.roots_table.setRowCount(len(roots))
 
         for row, root in enumerate(roots):
+            is_active_scanning = root.id in self._active_workers
+
             # ID
             id_item = QTableWidgetItem(str(root.id))
             id_item.setTextAlignment(Qt.AlignCenter)
@@ -115,7 +119,8 @@ class RootsView(QWidget):
             self.roots_table.setItem(row, 3, fs_item)
 
             # Status
-            status_item = QTableWidgetItem(root.synchronization_status)
+            status_text = "INDEXING..." if is_active_scanning else root.synchronization_status
+            status_item = QTableWidgetItem(status_text)
             status_item.setTextAlignment(Qt.AlignCenter)
             self.roots_table.setItem(row, 4, status_item)
 
@@ -133,14 +138,19 @@ class RootsView(QWidget):
             act_layout.setContentsMargins(4, 2, 4, 2)
             act_layout.setSpacing(6)
 
-            scan_btn = QPushButton("Index Now")
+            scan_btn_label = "Indexing..." if is_active_scanning else "Index Now"
+            scan_btn = QPushButton(scan_btn_label)
             scan_btn.setProperty("actionBtn", "true")
             scan_btn.setCursor(Qt.PointingHandCursor)
+            if is_active_scanning or not root.enabled:
+                scan_btn.setEnabled(False)
             scan_btn.clicked.connect(lambda checked=False, rid=root.id: self._trigger_index(rid))
 
             enable_btn = QPushButton("Disable" if root.enabled else "Enable")
             enable_btn.setProperty("actionBtn", "true")
             enable_btn.setCursor(Qt.PointingHandCursor)
+            if is_active_scanning:
+                enable_btn.setEnabled(False)
             enable_btn.clicked.connect(
                 lambda checked=False, rid=root.id, cur=root.enabled: self._toggle_enabled(rid, not cur)
             )
@@ -148,6 +158,8 @@ class RootsView(QWidget):
             remove_btn = QPushButton("Remove")
             remove_btn.setProperty("actionBtn", "danger")
             remove_btn.setCursor(Qt.PointingHandCursor)
+            if is_active_scanning:
+                remove_btn.setEnabled(False)
             remove_btn.clicked.connect(lambda checked=False, rid=root.id: self._remove_root(rid))
 
             act_layout.addWidget(scan_btn)
@@ -185,27 +197,65 @@ class RootsView(QWidget):
         if root_id is None:
             return
 
+        if root_id in self._active_workers:
+            logger.info(f"Indexing already in progress for root #{root_id}.")
+            return
+
+        logger.info(f"Initiating background indexing thread for root #{root_id}...")
         self.indexing_started.emit(root_id)
 
-        def _on_completed(scan_run: ScanRun):
-            self.refresh_roots()
-            self.indexing_completed.emit(scan_run)
-            self.roots_changed.emit()
+        thread = QThread(self)
+        worker = IndexingWorker(self.indexing_service, root_id)
+        worker.moveToThread(thread)
+        self._active_workers[root_id] = (thread, worker)
 
-        def _on_failed(err_msg: str):
-            self.refresh_roots()
-            QMessageBox.warning(self, "Indexing Notice", f"Scan ended with notice: {err_msg}")
+        thread.started.connect(worker.run)
+        worker.completed.connect(self._on_worker_completed)
+        worker.failed.connect(self._on_worker_failed)
 
-        run_indexing_task(
-            indexing_service=self.indexing_service,
-            root_id=root_id,
-            on_completed=_on_completed,
-            on_failed=_on_failed,
-        )
+        worker.completed.connect(lambda *args: thread.quit())
+        worker.failed.connect(lambda *args: thread.quit())
+        thread.finished.connect(lambda: self._cleanup_worker(root_id, thread, worker))
+
+        thread.start()
         self.refresh_roots()
+
+    def _on_worker_completed(self, root_id: int, scan_run: ScanRun) -> None:
+        logger.info(f"Worker finished scan for root #{root_id}: {scan_run.files_discovered} files discovered")
+        self.refresh_roots()
+        self.indexing_completed.emit(scan_run)
+        self.roots_changed.emit()
+
+    def _on_worker_failed(self, root_id: int, err_msg: str) -> None:
+        logger.warning(f"Worker scan failed for root #{root_id}: {err_msg}")
+        self.refresh_roots()
+        self.roots_changed.emit()
+        QMessageBox.warning(self, "Indexing Notice", f"Scan ended with notice: {err_msg}")
+
+    def _cleanup_worker(self, root_id: int, thread: QThread, worker: IndexingWorker) -> None:
+        logger.debug(f"Cleaning up worker thread for root #{root_id}")
+        self._active_workers.pop(root_id, None)
+        worker.deleteLater()
+        thread.deleteLater()
+        self.refresh_roots()
+
+    def stop_all_workers(self) -> None:
+        """Gracefully terminate all in-flight indexing threads during window shutdown."""
+        if not self._active_workers:
+            return
+        logger.info(f"Stopping {len(self._active_workers)} active indexing worker(s)...")
+        self.indexing_service.cancel_scan()
+        for root_id, (thread, worker) in list(self._active_workers.items()):
+            if thread.isRunning():
+                thread.quit()
+                thread.wait(2000)
+        self._active_workers.clear()
 
     def _toggle_enabled(self, root_id: Optional[int], new_state: bool) -> None:
         if root_id is None:
+            return
+        if root_id in self._active_workers:
+            QMessageBox.information(self, "Indexing Active", "Cannot toggle directory while indexing is active.")
             return
         self.root_service.toggle_root_enabled(root_id, new_state)
         self.sync_service.sync_active_watches()
@@ -214,6 +264,14 @@ class RootsView(QWidget):
 
     def _remove_root(self, root_id: Optional[int]) -> None:
         if root_id is None:
+            return
+
+        if root_id in self._active_workers:
+            QMessageBox.information(
+                self,
+                "Scan in Progress",
+                "This folder is currently being indexed. Please wait for the scan to finish before removing it.",
+            )
             return
 
         reply = QMessageBox.question(
