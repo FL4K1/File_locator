@@ -1,7 +1,7 @@
 import time
 from typing import List, Optional, Set
 
-from PySide6.QtCore import QThread, QTimer, Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -21,7 +21,6 @@ from app.domain.enums import SearchMode
 from app.domain.models import SearchResult
 from app.infrastructure.logging.logger import get_logger
 from app.ui.components.results_table import ResultsTable
-from app.workers.search_worker import SearchWorker
 
 logger = get_logger("search_view")
 
@@ -30,11 +29,9 @@ class SearchView(QWidget):
     def __init__(self, search_service: SearchService, parent=None):
         super().__init__(parent)
         self.search_service = search_service
-        self.current_worker_thread: Optional[QThread] = None
-        self.current_worker: Optional[SearchWorker] = None
         self._latest_request_id = 0
 
-        # Debounce timer
+        # Debounce timer for live-as-you-type
         self.debounce_timer = QTimer(self)
         self.debounce_timer.setSingleShot(True)
         self.debounce_timer.setInterval(180)  # 180ms debounce
@@ -62,7 +59,7 @@ class SearchView(QWidget):
         card_layout.setContentsMargins(16, 16, 16, 16)
         card_layout.setSpacing(12)
 
-        # Row 1: Search input box
+        # Row 1: Search input box + Search button + mode combo
         input_row = QHBoxLayout()
         input_row.setSpacing(10)
 
@@ -73,6 +70,14 @@ class SearchView(QWidget):
         self.search_input.textChanged.connect(self._on_text_changed)
         self.search_input.returnPressed.connect(self._on_enter_pressed)
         input_row.addWidget(self.search_input, stretch=1)
+
+        # Explicit Search Button
+        self.search_btn = QPushButton("🔍 Search")
+        self.search_btn.setObjectName("primaryBtn")
+        self.search_btn.setCursor(Qt.PointingHandCursor)
+        self.search_btn.setMinimumWidth(90)
+        self.search_btn.clicked.connect(self._on_enter_pressed)
+        input_row.addWidget(self.search_btn)
 
         self.mode_combo = QComboBox()
         self.mode_combo.setObjectName("modeCombo")
@@ -151,11 +156,19 @@ class SearchView(QWidget):
         self.debounce_timer.start()
 
     def _on_enter_pressed(self) -> None:
-        """Trigger instant search immediately when user hits Enter, bypassing debounce timer."""
+        """Trigger instant search immediately when user hits Enter or clicks Search, bypassing debounce timer."""
         self.debounce_timer.stop()
         self._trigger_search()
 
     def _trigger_search(self) -> None:
+        """
+        Execute search SYNCHRONOUSLY on the main thread.
+        
+        Search queries take < 1ms on SQLite indexes. There is zero reason to use
+        a background thread. Synchronous execution eliminates all QThread GC,
+        signal-delivery, and thread-lifetime bugs that caused the previous
+        implementation to silently fail.
+        """
         query_text = self.search_input.text().strip()
         if not query_text:
             self.results_table.set_results([])
@@ -172,61 +185,36 @@ class SearchView(QWidget):
             ext_filter = {".xls", ".xlsx", ".xlsm"}
 
         self._latest_request_id += 1
-        req_id = self._latest_request_id
 
-        # Terminate previous search worker if still running
-        if self.current_worker_thread and self.current_worker_thread.isRunning():
-            self.current_worker_thread.quit()
-            self.current_worker_thread.wait(500)
-
-        thread = QThread(self)
-        worker = SearchWorker(
-            search_service=self.search_service,
-            query=query_text,
-            request_id=req_id,
-            mode=mode,
-            extension_filter=ext_filter,
-            limit=250,
-        )
-        worker.moveToThread(thread)
-
-        # Retain strong references on self to prevent premature Python garbage collection
-        self.current_worker_thread = thread
-        self.current_worker = worker
-
-        thread.started.connect(worker.run)
-        worker.results_ready.connect(self._on_results_ready)
-        worker.search_failed.connect(self._on_search_failed)
-        worker.results_ready.connect(lambda *args: thread.quit())
-        worker.search_failed.connect(lambda *args: thread.quit())
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-
-        thread.start()
-
-    def _on_results_ready(self, req_id: int, results: List[SearchResult], elapsed_ms: float) -> None:
-        if req_id != self._latest_request_id:
-            # Obsolete query response discarded
-            return
-        self.results_table.set_results(results)
-        total_idx = self.search_service.get_total_indexed()
-        count = len(results)
-        s = "s" if count != 1 else ""
-        current_query = self.search_input.text().strip()
-        if count == 0:
-            self.results_summary_label.setText(
-                f"No invoices found matching '{current_query}'. (Total indexed: {total_idx:,} files)"
+        try:
+            start = time.perf_counter()
+            results = self.search_service.search(
+                raw_query=query_text,
+                mode=mode,
+                extension_filter=ext_filter,
+                limit=250,
             )
-        else:
-            self.results_summary_label.setText(
-                f"Found {count} matching invoice{s} in {elapsed_ms:.1f} ms (Total indexed: {total_idx:,} files)"
-            )
+            elapsed_ms = (time.perf_counter() - start) * 1000.0
 
-    def _on_search_failed(self, req_id: int, err_msg: str) -> None:
-        if req_id != self._latest_request_id:
-            return
-        logger.error(f"Search request #{req_id} failed: {err_msg}")
-        self.results_summary_label.setText(f"Search error: {err_msg}")
+            self.results_table.set_results(results)
+            total_idx = self.search_service.get_total_indexed()
+            count = len(results)
+            s = "s" if count != 1 else ""
+
+            if count == 0:
+                self.results_summary_label.setText(
+                    f"No invoices found matching '{query_text}'. (Total indexed: {total_idx:,} files)"
+                )
+            else:
+                self.results_summary_label.setText(
+                    f"Found {count} matching invoice{s} in {elapsed_ms:.1f} ms (Total indexed: {total_idx:,} files)"
+                )
+
+            logger.info(f"Search '{query_text}' → {count} results in {elapsed_ms:.2f}ms")
+
+        except Exception as e:
+            logger.error(f"Search failed for query '{query_text}': {e}", exc_info=True)
+            self.results_summary_label.setText(f"Search error: {e}")
 
     def _copy_path_to_clipboard(self, path_str: str) -> None:
         QApplication.clipboard().setText(path_str)

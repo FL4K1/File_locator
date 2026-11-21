@@ -43,6 +43,8 @@ class RootsView(QWidget):
         self.sync_service = sync_service
         # Persistent storage for in-flight worker threads to prevent premature Python GC
         self._active_workers: Dict[int, Tuple[QThread, IndexingWorker]] = {}
+        # Guard flag to prevent re-entrant refresh during signal handling
+        self._refreshing = False
         self._setup_ui()
         self.refresh_roots()
 
@@ -93,6 +95,16 @@ class RootsView(QWidget):
         layout.addWidget(self.roots_table, stretch=1)
 
     def refresh_roots(self) -> None:
+        # Prevent re-entrant calls that can cause duplicate signal connections / loops
+        if self._refreshing:
+            return
+        self._refreshing = True
+        try:
+            self._do_refresh_roots()
+        finally:
+            self._refreshing = False
+
+    def _do_refresh_roots(self) -> None:
         roots = self.root_service.get_all_roots()
         self.roots_table.setRowCount(len(roots))
 
@@ -210,33 +222,45 @@ class RootsView(QWidget):
         self._active_workers[root_id] = (thread, worker)
 
         thread.started.connect(worker.run)
-        worker.completed.connect(self._on_worker_completed)
-        worker.failed.connect(self._on_worker_failed)
 
-        worker.completed.connect(lambda *args: thread.quit())
-        worker.failed.connect(lambda *args: thread.quit())
-        thread.finished.connect(lambda: self._cleanup_worker(root_id, thread, worker))
+        # Use Qt.QueuedConnection explicitly to ensure signals are delivered
+        # on the main thread's event loop, not the worker thread
+        worker.completed.connect(self._on_worker_completed, Qt.QueuedConnection)
+        worker.failed.connect(self._on_worker_failed, Qt.QueuedConnection)
+
+        # Use QueuedConnection for thread.quit() too — the worker emits from
+        # the worker thread, and QThread.quit() must be called from the main thread
+        # to avoid race with signal delivery
+        worker.completed.connect(lambda *args, t=thread: t.quit(), Qt.QueuedConnection)
+        worker.failed.connect(lambda *args, t=thread: t.quit(), Qt.QueuedConnection)
+
+        # Cleanup AFTER thread is fully finished, via QueuedConnection to main thread
+        thread.finished.connect(
+            lambda rid=root_id: self._cleanup_worker(rid),
+            Qt.QueuedConnection,
+        )
 
         thread.start()
         self.refresh_roots()
 
     def _on_worker_completed(self, root_id: int, scan_run: ScanRun) -> None:
         logger.info(f"Worker finished scan for root #{root_id}: {scan_run.files_discovered} files discovered")
-        self.refresh_roots()
         self.indexing_completed.emit(scan_run)
         self.roots_changed.emit()
 
     def _on_worker_failed(self, root_id: int, err_msg: str) -> None:
         logger.warning(f"Worker scan failed for root #{root_id}: {err_msg}")
-        self.refresh_roots()
         self.roots_changed.emit()
         QMessageBox.warning(self, "Indexing Notice", f"Scan ended with notice: {err_msg}")
 
-    def _cleanup_worker(self, root_id: int, thread: QThread, worker: IndexingWorker) -> None:
+    def _cleanup_worker(self, root_id: int) -> None:
         logger.debug(f"Cleaning up worker thread for root #{root_id}")
-        self._active_workers.pop(root_id, None)
-        worker.deleteLater()
-        thread.deleteLater()
+        entry = self._active_workers.pop(root_id, None)
+        if entry:
+            thread, worker = entry
+            # Schedule C++ object deletion safely via the event loop
+            worker.deleteLater()
+            thread.deleteLater()
         self.refresh_roots()
 
     def stop_all_workers(self) -> None:
