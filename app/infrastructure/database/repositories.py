@@ -477,6 +477,69 @@ class SqliteFileRepository(IFileRepository):
             cursor.execute(sql, query_params)
             rows = cursor.fetchall()
 
+            # Resilient multi-token fallback for SearchMode.ALL
+            if not rows and query.mode == SearchMode.ALL:
+                tokens = [t.strip() for t in term.split() if t.strip()]
+                if len(tokens) > 1:
+                    # Stage 1: All tokens present in filename in any order
+                    token_clauses = " AND ".join("f.normalized_filename LIKE ?" for _ in tokens)
+                    token_params = [f"%{tok}%" for tok in tokens]
+                    sql_tokens = f"""
+                    SELECT
+                        f.id as file_id,
+                        f.root_id,
+                        r.absolute_path as root_path,
+                        f.filename,
+                        f.extension,
+                        f.relative_path,
+                        f.file_size,
+                        f.modified_at_ns,
+                        f.status,
+                        4 as match_rank
+                    FROM files f
+                    JOIN roots r ON f.root_id = r.id
+                    WHERE r.enabled = 1
+                      AND ({token_clauses})
+                      {ext_filter_sql}
+                    ORDER BY f.filename ASC
+                    LIMIT ? OFFSET ?
+                    """
+                    all_params = list(token_params) + ext_params + [query.limit, query.offset]
+                    cursor.execute(sql_tokens, all_params)
+                    rows = cursor.fetchall()
+
+                # Stage 2: Resilient partial-token matching (handles single-word typos in multi-term queries)
+                if not rows and len(tokens) >= 3:
+                    score_expr = " + ".join(
+                        "(CASE WHEN f.normalized_filename LIKE ? THEN 1 ELSE 0 END)" for _ in tokens
+                    )
+                    min_match = max(2, len(tokens) - 1)
+                    token_params = [f"%{tok}%" for tok in tokens]
+                    sql_fuzzy = f"""
+                    SELECT
+                        f.id as file_id,
+                        f.root_id,
+                        r.absolute_path as root_path,
+                        f.filename,
+                        f.extension,
+                        f.relative_path,
+                        f.file_size,
+                        f.modified_at_ns,
+                        f.status,
+                        ({score_expr}) as token_score,
+                        4 as match_rank
+                    FROM files f
+                    JOIN roots r ON f.root_id = r.id
+                    WHERE r.enabled = 1
+                      AND ({score_expr}) >= {min_match}
+                      {ext_filter_sql}
+                    ORDER BY token_score DESC, f.filename ASC
+                    LIMIT ? OFFSET ?
+                    """
+                    fuzzy_params = list(token_params) * 2 + ext_params + [query.limit, query.offset]
+                    cursor.execute(sql_fuzzy, fuzzy_params)
+                    rows = cursor.fetchall()
+
             results: List[SearchResult] = []
             for row in rows:
                 rank_val = row["match_rank"]

@@ -31,6 +31,7 @@ class SearchView(QWidget):
         super().__init__(parent)
         self.search_service = search_service
         self.current_worker_thread: Optional[QThread] = None
+        self.current_worker: Optional[SearchWorker] = None
         self._latest_request_id = 0
 
         # Debounce timer
@@ -70,7 +71,7 @@ class SearchView(QWidget):
         self.search_input.setObjectName("searchInput")
         self.search_input.setClearButtonEnabled(True)
         self.search_input.textChanged.connect(self._on_text_changed)
-        self.search_input.returnPressed.connect(self._trigger_search)
+        self.search_input.returnPressed.connect(self._on_enter_pressed)
         input_row.addWidget(self.search_input, stretch=1)
 
         self.mode_combo = QComboBox()
@@ -149,6 +150,11 @@ class SearchView(QWidget):
             return
         self.debounce_timer.start()
 
+    def _on_enter_pressed(self) -> None:
+        """Trigger instant search immediately when user hits Enter, bypassing debounce timer."""
+        self.debounce_timer.stop()
+        self._trigger_search()
+
     def _trigger_search(self) -> None:
         query_text = self.search_input.text().strip()
         if not query_text:
@@ -171,6 +177,7 @@ class SearchView(QWidget):
         # Terminate previous search worker if still running
         if self.current_worker_thread and self.current_worker_thread.isRunning():
             self.current_worker_thread.quit()
+            self.current_worker_thread.wait(500)
 
         thread = QThread(self)
         worker = SearchWorker(
@@ -183,13 +190,18 @@ class SearchView(QWidget):
         )
         worker.moveToThread(thread)
 
+        # Retain strong references on self to prevent premature Python garbage collection
+        self.current_worker_thread = thread
+        self.current_worker = worker
+
         thread.started.connect(worker.run)
         worker.results_ready.connect(self._on_results_ready)
-        worker.results_ready.connect(thread.quit)
-        worker.results_ready.connect(worker.deleteLater)
+        worker.search_failed.connect(self._on_search_failed)
+        worker.results_ready.connect(lambda *args: thread.quit())
+        worker.search_failed.connect(lambda *args: thread.quit())
+        thread.finished.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
 
-        self.current_worker_thread = thread
         thread.start()
 
     def _on_results_ready(self, req_id: int, results: List[SearchResult], elapsed_ms: float) -> None:
@@ -200,9 +212,21 @@ class SearchView(QWidget):
         total_idx = self.search_service.get_total_indexed()
         count = len(results)
         s = "s" if count != 1 else ""
-        self.results_summary_label.setText(
-            f"Found {count} matching invoice{s} in {elapsed_ms:.1f} ms (Total indexed: {total_idx:,} files)"
-        )
+        current_query = self.search_input.text().strip()
+        if count == 0:
+            self.results_summary_label.setText(
+                f"No invoices found matching '{current_query}'. (Total indexed: {total_idx:,} files)"
+            )
+        else:
+            self.results_summary_label.setText(
+                f"Found {count} matching invoice{s} in {elapsed_ms:.1f} ms (Total indexed: {total_idx:,} files)"
+            )
+
+    def _on_search_failed(self, req_id: int, err_msg: str) -> None:
+        if req_id != self._latest_request_id:
+            return
+        logger.error(f"Search request #{req_id} failed: {err_msg}")
+        self.results_summary_label.setText(f"Search error: {err_msg}")
 
     def _copy_path_to_clipboard(self, path_str: str) -> None:
         QApplication.clipboard().setText(path_str)
