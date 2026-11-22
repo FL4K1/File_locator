@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from app.application.database_maintenance_service import DatabaseMaintenanceService
+from app.application.extraction_service import ExtractionService
 from app.application.indexing_service import IndexingService
 from app.application.root_management_service import RootManagementService
 from app.application.search_service import SearchService
@@ -112,6 +113,10 @@ def main() -> int:
         root_repo=root_repo,
         file_repo=file_repo,
     )
+    extraction_service = ExtractionService(
+        search_service=search_service,
+        settings=settings,
+    )
 
     # Start live filesystem synchronization
     sync_service.start()
@@ -160,6 +165,7 @@ def main() -> int:
         indexing_service=indexing_service,
         sync_service=sync_service,
         maintenance_service=maintenance_service,
+        extraction_service=extraction_service,
         settings=settings,
     )
     main_win.show()

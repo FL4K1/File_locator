@@ -54,3 +54,18 @@ class SupportedExtension(str, Enum):
     @classmethod
     def is_supported(cls, extension: str) -> bool:
         return extension.lower() in cls.all_extensions()
+
+
+class ExtractionStatus(str, Enum):
+    FOUND_COPIED = "✅ Found & Copied"
+    PARTIAL_MATCH = "⚠️ Partial Match"
+    NOT_FOUND = "❌ Not Found"
+    FILE_ACCESS_ERROR = "⚠️ File Access Error"
+    SKIPPED_FILTERED = "⚠️ Skipped (Filtered)"
+
+
+class ConflictStrategy(str, Enum):
+    RENAME = "RENAME"           # Append (1), (2) etc. to filename
+    SKIP = "SKIP"               # Don't copy if target exists
+    OVERWRITE = "OVERWRITE"     # Replace existing file in target
+

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.application.database_maintenance_service import DatabaseMaintenanceService
+from app.application.extraction_service import ExtractionService
 from app.application.file_access_service import FileAccessService
 from app.application.indexing_service import IndexingService
 from app.application.root_management_service import RootManagementService
@@ -25,6 +26,7 @@ from app.config.settings import AppSettings
 from app.domain.models import ScanProgress, ScanRun
 from app.infrastructure.logging.logger import get_logger
 from app.ui.views.dashboard_view import DashboardView
+from app.ui.views.extraction_view import ExtractionView
 from app.ui.views.roots_view import RootsView
 from app.ui.views.search_view import SearchView
 from app.ui.views.settings_view import SettingsView
@@ -186,6 +188,7 @@ class MainWindow(QMainWindow):
         indexing_service: IndexingService,
         sync_service: SynchronizationService,
         maintenance_service: DatabaseMaintenanceService,
+        extraction_service: Optional[ExtractionService] = None,
         settings: Optional[AppSettings] = None,
     ):
         super().__init__()
@@ -195,6 +198,9 @@ class MainWindow(QMainWindow):
         self.sync_service = sync_service
         self.maintenance_service = maintenance_service
         self.settings = settings or AppSettings()
+        self.extraction_service = extraction_service or ExtractionService(
+            search_service=search_service, settings=self.settings
+        )
 
         self.setWindowTitle("Invoice Locator - Enterprise Search & Indexing")
         self.resize(1180, 740)
@@ -237,22 +243,28 @@ class MainWindow(QMainWindow):
         self.nav_group.addButton(self.btn_nav_search, 0)
         side_layout.addWidget(self.btn_nav_search)
 
+        self.btn_nav_extract = QPushButton("  Batch Extract")
+        self.btn_nav_extract.setObjectName("navBtn")
+        self.btn_nav_extract.setCheckable(True)
+        self.nav_group.addButton(self.btn_nav_extract, 1)
+        side_layout.addWidget(self.btn_nav_extract)
+
         self.btn_nav_roots = QPushButton("  Monitored Folders")
         self.btn_nav_roots.setObjectName("navBtn")
         self.btn_nav_roots.setCheckable(True)
-        self.nav_group.addButton(self.btn_nav_roots, 1)
+        self.nav_group.addButton(self.btn_nav_roots, 2)
         side_layout.addWidget(self.btn_nav_roots)
 
         self.btn_nav_dash = QPushButton("  Dashboard & Health")
         self.btn_nav_dash.setObjectName("navBtn")
         self.btn_nav_dash.setCheckable(True)
-        self.nav_group.addButton(self.btn_nav_dash, 2)
+        self.nav_group.addButton(self.btn_nav_dash, 3)
         side_layout.addWidget(self.btn_nav_dash)
 
         self.btn_nav_settings = QPushButton("  Settings")
         self.btn_nav_settings.setObjectName("navBtn")
         self.btn_nav_settings.setCheckable(True)
-        self.nav_group.addButton(self.btn_nav_settings, 3)
+        self.nav_group.addButton(self.btn_nav_settings, 4)
         side_layout.addWidget(self.btn_nav_settings)
 
         side_layout.addStretch()
@@ -269,6 +281,7 @@ class MainWindow(QMainWindow):
 
         # Instantiate views
         self.search_view = SearchView(self.search_service, self)
+        self.extraction_view = ExtractionView(self.extraction_service, self)
         self.roots_view = RootsView(self.root_service, self.indexing_service, self.sync_service, self)
         self.dash_view = DashboardView(
             self.search_service,
@@ -281,6 +294,7 @@ class MainWindow(QMainWindow):
         self.settings_view = SettingsView(self.settings, self)
 
         self.stacked_widget.addWidget(self.search_view)
+        self.stacked_widget.addWidget(self.extraction_view)
         self.stacked_widget.addWidget(self.roots_view)
         self.stacked_widget.addWidget(self.dash_view)
         self.stacked_widget.addWidget(self.settings_view)
@@ -316,7 +330,7 @@ class MainWindow(QMainWindow):
         self.stacked_widget.setCurrentIndex(view_id)
         if view_id == 0:
             self.search_view.focus_search_input()
-        elif view_id == 2:
+        elif view_id == 3:
             self.dash_view.refresh_stats()
 
     def _focus_search(self) -> None:
@@ -369,6 +383,8 @@ class MainWindow(QMainWindow):
         logger.info("Application closing - stopping background sync and workers...")
         if hasattr(self, "_sync_timer") and self._sync_timer.isActive():
             self._sync_timer.stop()
+        if hasattr(self, "extraction_view"):
+            self.extraction_view.stop_worker()
         self.roots_view.stop_all_workers()
         self.sync_service.stop()
         super().closeEvent(event)

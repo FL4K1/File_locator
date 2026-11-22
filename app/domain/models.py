@@ -1,9 +1,17 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
-from app.domain.enums import FileStatus, MatchType, ScanStatus, SearchMode, SyncStatus
+from app.domain.enums import (
+    ConflictStrategy,
+    ExtractionStatus,
+    FileStatus,
+    MatchType,
+    ScanStatus,
+    SearchMode,
+    SyncStatus,
+)
 
 
 @dataclass(slots=True)
@@ -112,3 +120,49 @@ class SearchQuery:
     extension_filter: Optional[set[str]] = None
     limit: int = 100
     offset: int = 0
+
+
+@dataclass(slots=True)
+class ExtractionRequest:
+    """One row from the input Excel manifest."""
+    row_index: int
+    invoice_name: str
+    file_type_filter: Optional[set[str]] = None
+    match_mode: SearchMode = SearchMode.ALL
+    priority: str = "all"
+    original_row_data: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class ExtractionRowResult:
+    """Result of processing one ExtractionRequest row."""
+    row_index: int
+    invoice_name: str
+    status: str
+    files_copied: int = 0
+    copied_filenames: list[str] = field(default_factory=list)
+    copied_file_types: list[str] = field(default_factory=list)
+    match_types: list[str] = field(default_factory=list)
+    total_matches_found: int = 0
+    skipped_files: list[str] = field(default_factory=list)
+    source_paths: list[str] = field(default_factory=list)
+    target_paths: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    extraction_timestamp: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+
+
+@dataclass(slots=True)
+class ExtractionJobResult:
+    """Summary of the entire batch extraction job."""
+    total_rows: int = 0
+    rows_found: int = 0
+    rows_partial: int = 0
+    rows_not_found: int = 0
+    rows_errored: int = 0
+    total_files_copied: int = 0
+    total_files_skipped: int = 0
+    elapsed_seconds: float = 0.0
+    output_excel_path: str = ""
+    target_folder: str = ""
+    row_results: list[ExtractionRowResult] = field(default_factory=list)
+
