@@ -221,15 +221,41 @@ python -m pytest tests/performance/test_benchmarks.py -v -s
 
 ---
 
-## 8. Summary of All Quick Commands
+## 8. Testing Batch Invoice Extraction (Excel Manifest)
+
+### 8.1 Run Batch Extraction Automated Unit Tests
+```powershell
+python -m pytest tests/extraction/ -v
+```
+
+### 8.2 Generate a Sample Test Manifest via Python
+Create a sample Excel manifest with various test cases:
+```powershell
+python -c "import openpyxl; wb=openpyxl.Workbook(); ws=wb.active; ws.append(['Invoice Name', 'File Type', 'Match Mode', 'Priority', 'Notes']); ws.append(['ME-Assignment1-RJ', 'pdf', 'exact', 'all', 'Class Assignment']); ws.append(['EE Mid Sem', '', 'prefix', 'all', 'Midterm']); wb.save('sample_manifest.xlsx'); print('Saved sample_manifest.xlsx')"
+```
+
+### 8.3 Test in GUI:
+1. Launch `.\dist\InvoiceLocator\InvoiceLocator.exe` (or `python -m app.main`).
+2. Click **"Batch Extract"** in the sidebar.
+3. Select `sample_manifest.xlsx` as the **Input Excel Manifest**.
+4. Select or create an output destination folder (e.g. `C:\Users\Mudit Joshi\Desktop\Extracted_Invoices`).
+5. Choose conflict handling strategy (Rename / Skip / Overwrite).
+6. Click **"🚀 Start Batch Extraction"**.
+7. Observe real-time progress bar and metrics.
+8. Click **"📄 Open Updated Excel Report"** or **"📁 Open Destination Folder"** to inspect results.
+
+---
+
+## 9. Summary of All Quick Commands
 
 | Test Objective | Terminal Command |
 | :--- | :--- |
 | **Launch Standalone GUI** | `.\dist\InvoiceLocator\InvoiceLocator.exe` |
 | **Launch Python GUI** | `python -m app.main` |
+| **Batch Extraction Tests** | `python -m pytest tests/extraction/ -v` |
 | **Automated End-to-End Suite** | `python scripts/verify_e2e.py` |
 | **Clean Packaging Verification** | `python scripts/verify_clean_packaging.py` |
-| **Run All 40 Unit/Regression Tests** | `python -m pytest -v` |
+| **Run All 52 Unit/Regression Tests** | `python -m pytest -v` |
 | **Test Multi-Process Safety** | `python -m pytest tests/database/test_multiprocess_safety.py -v` |
 | **Test WinAPI Buffer Overflow** | `python -m pytest tests/windows/test_buffer_overflow.py -v` |
 | **Test 8.3 Path Canonicalization** | `python -m pytest tests/windows/test_path_canonicalization.py -v` |
