@@ -15,7 +15,7 @@ from app.infrastructure.filesystem.path_utils import (
 def test_real_short_and_long_83_paths():
     """Test that real 8.3 short paths expand to full canonical long paths."""
     temp_dir = tempfile.gettempdir()
-    # On Windows, temp_dir typically contains MUDITJ~1 or similar short name
+    # On Windows, temp_dir typically contains an 8.3 short name (e.g. USERNA~1)
     canonical = get_canonical_windows_path(temp_dir)
     assert "~" not in canonical or not os.path.exists(canonical)
     assert os.path.isabs(canonical)

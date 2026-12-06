@@ -26,7 +26,7 @@
 - [x] Verified by `tests/windows/test_buffer_overflow.py`.
 
 ### Focus Area 3: Windows Path Canonicalization
-- [x] Native `GetLongPathNameW` canonicalizes 8.3 short paths (e.g. `MUDITJ~1`).
+- [x] Native `GetLongPathNameW` canonicalizes 8.3 short paths (e.g. `JOHNDO~1`).
 - [x] Non-existent, staged, and deleted paths resolve ancestor components while preserving relative tails.
 - [x] `is_same_or_child_path()` prevents sibling directory confusion (`C:\Invoices` vs `C:\Invoices_Archive`).
 - [x] Verified by `tests/windows/test_path_canonicalization.py`.

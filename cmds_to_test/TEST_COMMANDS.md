@@ -20,7 +20,7 @@ This document contains all terminal commands, scripts, and workflows to test **I
 Open **PowerShell** or **Command Prompt** and navigate to the project directory:
 
 ```powershell
-cd "C:\Users\Mudit Joshi\Desktop\Projects\file_locator"
+cd path\to\File_locator
 ```
 
 Verify your Python environment (Python 3.10+):
@@ -157,7 +157,7 @@ You can follow this step-by-step PowerShell script to create sample invoices on 
 
 ### Step 1: Create a Sample Invoice Directory Tree
 ```powershell
-$testDir = "C:\Users\Mudit Joshi\Desktop\Projects\file_locator\sample_invoices"
+$testDir = "$PWD\sample_invoices"
 New-Item -ItemType Directory -Path "$testDir\2026\Q1" -Force
 New-Item -ItemType Directory -Path "$testDir\2026\Q2" -Force
 New-Item -ItemType Directory -Path "$testDir\Archive" -Force
@@ -210,7 +210,7 @@ Remove-Item -Recurse -Force "$testDir"
 ### 7.1 Verify SQLite Database Integrity via CLI
 Inspect the local SQLite index directly:
 ```powershell
-python -c "import sqlite3; conn = sqlite3.connect('database/invoice_index.db'); print('Integrity:', conn.execute('PRAGMA integrity_check;').fetchall()); print('Total Files:', conn.execute('SELECT count(*) FROM indexed_files;').fetchone()[0]); conn.close()"
+python -c "import sqlite3; conn = sqlite3.connect('database/invoice_index.db'); print('Integrity:', conn.execute('PRAGMA integrity_check;').fetchall()); print('Total Files:', conn.execute('SELECT count(*) FROM files;').fetchone()[0]); conn.close()"
 ```
 
 ### 7.2 Run the Performance Benchmark Test
@@ -238,7 +238,7 @@ python -c "import openpyxl; wb=openpyxl.Workbook(); ws=wb.active; ws.append(['In
 1. Launch `.\dist\InvoiceLocator\InvoiceLocator.exe` (or `python -m app.main`).
 2. Click **"Batch Extract"** in the sidebar.
 3. Select `sample_manifest.xlsx` as the **Input Excel Manifest**.
-4. Select or create an output destination folder (e.g. `C:\Users\Mudit Joshi\Desktop\Extracted_Invoices`).
+4. Select or create an output destination folder (e.g. `.\Extracted_Invoices`).
 5. Choose conflict handling strategy (Rename / Skip / Overwrite).
 6. Click **"🚀 Start Batch Extraction"**.
 7. Observe real-time progress bar and metrics.

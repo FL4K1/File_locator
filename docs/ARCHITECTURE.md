@@ -66,7 +66,7 @@ To guarantee that the UI never freezes and that SQLite never throws `sqlite3.Ope
 ## 4. Key Hardening Subsystems
 
 ### 4.1 Windows 8.3 Short-Path Alias Resolution
-Windows filesystems often present short path aliases (e.g. `MUDITJ~1` for `Mudit Joshi`) in temporary folders, user profiles, or mapped drives. Invoice Locator enforces canonical resolution using `Path.resolve()` in `path_utils.normalize_path()` and `path_utils.get_relative_path()`, preventing lexical mismatch in Watchdog event reconciliation.
+Windows filesystems often present short path aliases (e.g. `JOHNDO~1` for `John Doe`) in temporary folders, user profiles, or mapped drives. Invoice Locator enforces canonical resolution using `GetLongPathNameW` and `Path.resolve()` in `path_utils.normalize_path()` and `path_utils.get_relative_path()`, preventing lexical mismatch in Watchdog event reconciliation.
 
 ### 4.2 SQLite Schema v2 with B-Tree Collation
 Columns `normalized_stem` and `normalized_filename` are declared with `COLLATE NOCASE`. The B-tree indexes `idx_files_stem` and `idx_files_filename` enable SQLite's `MULTI-INDEX OR` query optimizer. Exact stem searches achieve sub-millisecond lookups (P50: 0.50 ms) without full table scans.

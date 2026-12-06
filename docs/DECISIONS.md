@@ -52,7 +52,7 @@
 ## ADR-008: Canonical Resolution of Windows 8.3 Short-Path Aliases
 - **Date**: 2026-11-15
 - **Status**: Accepted
-- **Context**: On Windows, temporary paths and user directories often contain 8.3 short names (e.g. `C:\Users\MUDITJ~1\...`). Pure string matching in Watchdog event debouncers failed to match long paths stored in the database.
+- **Context**: On Windows, temporary paths and user directories often contain 8.3 short names (e.g. `C:\Users\JOHNDO~1\...`). Pure string matching in Watchdog event debouncers failed to match long paths stored in the database.
 - **Decision**: Enforce `Path(p).resolve()` across all root registrations and relative path computations in `path_utils.py` and `reconciliation.py`.
 - **Consequences**: 100% reliable event matching across all Windows drive mounts and temporary directories.
 

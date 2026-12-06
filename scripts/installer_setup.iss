@@ -4,7 +4,7 @@
 #define MyAppName "Invoice Locator"
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "Invoice Locator Project"
-#define MyAppURL "https://github.com/example/invoice-locator"
+#define MyAppURL "https://github.com/FL4K1/File_locator"
 #define MyAppExeName "InvoiceLocator.exe"
 
 [Setup]

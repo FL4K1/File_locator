@@ -36,7 +36,7 @@ This engineering audit documents the final release gate validation of **Invoice 
 * **Automated Evidence:** Verified by `tests/windows/test_buffer_overflow.py` (PASS).
 
 ### 2.3 Windows Path Canonicalization
-* **Adversarial Scenario:** Mixing short 8.3 paths (e.g., `MUDITJ~1`), canonical long paths, deleted file references, and sibling folders with overlapping prefixes (e.g., `C:\Invoices` vs `C:\Invoices_Archive`).
+* **Adversarial Scenario:** Mixing short 8.3 paths (e.g., `JOHNDO~1`), canonical long paths, deleted file references, and sibling folders with overlapping prefixes (e.g., `C:\Invoices` vs `C:\Invoices_Archive`).
 * **Vulnerabilities Audited:**
   1. `Path.resolve()` falling back to lexical paths if files were deleted before event processing.
   2. Sibling directory confusion where `startswith("C:\Invoices")` erroneously matches `C:\Invoices_Archive`.
@@ -125,7 +125,7 @@ WHERE r.enabled = 1
 ## 4. UI Stale State & Non-Modification Guarantees
 
 1. **Visual State Distinction:**
-   - In [results_table.py](file:///c:/Users/Mudit%20Joshi/Desktop/Projects/file_locator/app/ui/components/results_table.py#L116-L133), every record displays an explicit status badge:
+   - In [results_table.py](../app/ui/components/results_table.py#L116-L133), every record displays an explicit status badge:
      - **Verified (Green, #22c55e):** Confirmed physically present on disk.
      - **Pending Sync (Amber, #f59e0b):** Loaded from database during startup reconciliation before background verification finishes.
      - **Missing (Red, #ef4444):** File was unlinked or volume is disconnected.
